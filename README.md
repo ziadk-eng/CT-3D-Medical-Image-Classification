@@ -1,4 +1,4 @@
-# Assignment 3: 3D Medical Image Classification
+# 3D Medical Image Classification
 
 This project trains and evaluates a 3D convolutional neural network to classify NoduleMNIST3D volumes as benign (class 0) or malignant (class 1). It uses the official MedMNIST train, validation, and test splits without moving samples between them. The notebook implements the full workflow; the PDF report explains each task and now includes results from the completed Colab run.
 
