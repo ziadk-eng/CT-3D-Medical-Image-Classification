@@ -1,0 +1,410 @@
+\documentclass[11pt]{article}
+\usepackage[margin=0.78in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,array}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc}
+\usepackage{fancyhdr}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\definecolor{navy}{HTML}{15324B}
+\definecolor{teal}{HTML}{167D8D}
+\definecolor{sky}{HTML}{E7F2F7}
+\definecolor{pale}{HTML}{F3F6F8}
+\definecolor{gold}{HTML}{E9B44C}
+\definecolor{coral}{HTML}{D96C5F}
+\definecolor{ink}{HTML}{263238}
+\hypersetup{colorlinks=true,linkcolor=teal,urlcolor=teal}
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\small 3D Medical Image Classification}
+\rhead{\small Assignment 3}
+\cfoot{\thepage}
+\setlength{\headheight}{14pt}
+\titleformat{\section}{\Large\bfseries\color{navy}}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\large\bfseries\color{teal}}{\thesubsection}{0.5em}{}
+\setlist[itemize]{leftmargin=1.35em,itemsep=3pt,topsep=4pt}
+\tikzset{
+  card/.style={draw=navy,rounded corners=3pt,fill=sky,align=center,
+    minimum height=0.74cm,text width=2.35cm,inner sep=5pt,font=\small},
+  smallcard/.style={draw=navy,rounded corners=3pt,fill=pale,align=center,
+    minimum height=0.62cm,text width=1.7cm,inner sep=4pt,font=\small},
+  accent/.style={draw=teal,rounded corners=3pt,fill=teal!10,align=center,
+    minimum height=0.7cm,text width=2.3cm,inner sep=5pt,font=\small},
+  arrow/.style={-{Latex[length=2.5mm]},thick,draw=teal},
+  residual/.style={-{Latex[length=2.5mm]},thick,draw=coral},
+  note/.style={draw=gold!80!black,rounded corners=3pt,fill=gold!13,inner sep=7pt}
+}
+\newcommand{\statusnote}[1]{\par\smallskip\noindent\fcolorbox{gold!80!black}{gold!13}{\begin{minipage}{0.96\linewidth}\small #1\end{minipage}}\par\smallskip}
+\newcommand{\schematiccaption}[1]{\caption{\small Explanatory schematic. #1}}
+\begin{document}
+\begin{titlepage}
+\thispagestyle{empty}
+\vspace*{0.8in}
+{\color{teal}\large ASSIGNMENT 3 \par}
+\vspace{0.3in}
+{\Huge\bfseries\color{navy} 3D Medical Image Classification\par}
+\vspace{0.18in}
+{\Large A reproducible NoduleMNIST3D workflow with a 3D CNN\par}
+\vspace{0.55in}
+\begin{tikzpicture}
+\draw[rounded corners=7pt,fill=navy,draw=navy] (0,0) rectangle (14,4.15);
+\node[align=left,text=white,text width=12.1cm,font=\Large\bfseries] at (7,3.35)
+{3D CNN for CT nodule classification};
+\node[align=left,text=white,text width=12.1cm,font=\normalsize] at (7,2.05)
+{Dataset exploration, preprocessing, residual learning,\\
+validation-based model selection, threshold tuning, and test evaluation};
+\draw[fill=teal,draw=teal,rounded corners=4pt] (0.75,0.55) rectangle (4.0,1.15);
+\node[text=white,font=\small\bfseries] at (2.375,0.85) {1,633 official samples};
+\draw[fill=gold,draw=gold,rounded corners=4pt] (5.35,0.55) rectangle (8.6,1.15);
+\node[text=navy,font=\small\bfseries] at (6.975,0.85) {28 x 28 x 28 voxels};
+\draw[fill=coral,draw=coral,rounded corners=4pt] (9.95,0.55) rectangle (13.2,1.15);
+\node[text=white,font=\small\bfseries] at (11.575,0.85) {Benign / malignant};
+\end{tikzpicture}
+\vfill
+{\large Project report and implementation guide\par}
+\vspace{0.12in}
+{\small Prepared from the assignment specification and the accompanying executable notebook.\par}
+\vspace{0.2in}
+\statusnote{Execution status: the notebook completed all 33 code cells in Google Colab on CPU with no cell errors. The measured results in this report come from that run; the official test split remained independent until model and threshold selection were complete.}
+\vspace{0.15in}
+{\small Dataset: \href{https://medmnist.com/}{MedMNIST} \quad
+Implementation: PyTorch \quad
+Task: binary classification}
+\end{titlepage}
+
+\section*{Executive summary}
+This project classifies each low-resolution NoduleMNIST3D volume as benign (class 0) or malignant (class 1). It follows the dataset's official training, validation, and test partitions. A custom 3D convolutional neural network is trained in two controlled experiments: standard binary cross-entropy and training-label-derived positive-class weighting. A residual architecture supplies the shared model structure. Validation data are used to compare experiments and select a decision threshold; the independent test set is reserved for final reporting.
+
+The accompanying notebook implements dataset checks, visualization functions, preprocessing, training, eight metrics, threshold scanning, error analysis, feature-map extraction, and save/reload verification. This report describes what each stage does and includes diagrams that explain the data flow and model logic.
+
+\statusnote{Observed test result: the validation-selected baseline reached ROC-AUC 0.9203 and sensitivity 0.8281 at threshold 0.315 on the independent 310-volume test split. The test confusion counts were TN=210, FP=36, FN=11, and TP=53. This is a small educational benchmark, not clinical evidence.}
+
+\tableofcontents
+\clearpage
+
+\section{Task 1 -- Dataset understanding and exploration}
+NoduleMNIST3D contains one-channel volumes with a target shape of $28\times28\times28$. The assignment specifies 1,158 training, 165 validation, and 310 test cases (1,633 total). The notebook loads each official split separately through MedMNIST and checks the counts rather than moving samples between partitions. Labels are flattened to one binary value per volume. The exploration stage inspects array shape, voxel and label types, intensity range, missing or non-finite values, duplicate volumes, and class counts and percentages.
+
+A 3D image can be viewed as three intersecting planes. The axial plane shows a depth slice; coronal and sagittal planes show the other two orientations. These are array-axis views, not patient-coordinate orientations, because the packaged volumes do not provide orientation metadata. A scatter rendering can show the volume's occupied voxels, while a class bar chart summarizes benign and malignant counts for a chosen split.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.009cm,y=0.95cm]
+\draw[->,thick] (0,0) -- (1250,0) node[right,font=\small]{samples};
+\foreach \x/\lab in {0/0,500/500,1000/1000} {
+ \draw[gray] (\x,0.04)--(\x,-0.04) node[below,font=\scriptsize]{\lab};
+}
+\foreach \y/\name/\n/\col in {1/train/1158/teal,2/validation/165/gold,3/test/310/coral} {
+ \node[anchor=east,font=\small] at (-25,\y){\name};
+ \fill[\col] (0,\y-0.22) rectangle (\n,\y+0.22);
+ \node[anchor=west,font=\small] at (\n+20,\y){\n};
+}
+\end{tikzpicture}
+\schematiccaption{Official split sizes verified against the loaded MedMNIST dataset. Bar lengths encode sample counts; no samples are redistributed.}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=0.88]
+% cube outline
+\draw[thick,navy] (0,0)--(3.2,0)--(4.25,0.75)--(1.05,0.75)--cycle;
+\draw[thick,navy] (0,0)--(0,2.4)--(1.05,3.15)--(1.05,0.75);
+\draw[thick,navy] (0,2.4)--(3.2,2.4)--(4.25,3.15)--(1.05,3.15);
+\draw[thick,navy] (3.2,0)--(3.2,2.4)--(4.25,3.15);
+\draw[thick,navy] (1.05,3.15)--(4.25,3.15);
+\draw[fill=teal,opacity=.35] (1.05,1.35)--(4.25,1.35)--(4.25,1.65)--(1.05,1.65)--cycle;
+\draw[fill=gold,opacity=.5] (2.0,0)--(2.0,2.4)--(2.35,2.4)--(2.35,0)--cycle;
+\draw[fill=coral,opacity=.45] (2.0,0)--(2.75,0.55)--(2.75,2.95)--(2.0,2.4)--cycle;
+\node[font=\small,teal!80!black] at (4.9,1.5){axial};
+\node[font=\small,gold!70!black] at (2.2,-0.38){coronal};
+\node[font=\small,coral!80!black] at (3.9,2.7){sagittal};
+\end{tikzpicture}
+\schematiccaption{Three orthogonal planes through a volume. The colored planes explain slice orientation; they are not patient images.}
+\end{figure}
+\textbf{Observed result.} The loaded splits contained 1,158 training, 165 validation, and 310 test volumes, with no exact duplicate volumes within or across splits. Benign/malignant counts were 863/295 for training, 123/42 for validation, and 246/64 for test. Malignant prevalence was 25.47\%, 25.45\%, and 20.65\%, respectively. The packaged arrays were uint8 with intensities from 0 to 255.
+
+\begin{center}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Split} & \textbf{Benign} & \textbf{Malignant} & \textbf{Total} & \textbf{Malignant share}\\
+\midrule
+Train & 863 & 295 & 1,158 & 25.47\%\\
+Validation & 123 & 42 & 165 & 25.45\%\\
+Test & 246 & 64 & 310 & 20.65\%\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Task 2 -- Preprocessing}
+The code first inspects the training voxel range and accepts either an already normalized range $[0,1]$ or an 8-bit range $[0,255]$. It converts the volume to float32 and applies the corresponding fixed scale. It then adds the channel axis required by Conv3d. Labels become floating-point values shaped for one-logit binary loss. Every split is checked for finite, in-range values and the expected volume shape.
+
+The normalization uses the known encoding scale, rather than estimating a mean or standard deviation from validation or test data. If a future dataset release uses a different intensity encoding, that range should be investigated explicitly instead of silently applying an arbitrary transform.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=0.55cm]
+\node[card] (raw) {Raw volume\\$28\times28\times28$};
+\node[accent,right=of raw] (scale) {float32\\divide by scale};
+\node[card,right=of scale] (chan) {Add channel\\$1\times28\times28\times28$};
+\node[accent,right=of chan] (batch) {Batch\\$B\times1\times28\times28\times28$};
+\draw[arrow] (raw)--(scale);\draw[arrow] (scale)--(chan);\draw[arrow] (chan)--(batch);
+\node[below=0.45cm of scale,font=\small,align=center] {scale = 255 for byte-range data;\\scale = 1 for already normalized data};
+\end{tikzpicture}
+\schematiccaption{Preprocessing stages and the tensor order expected by a 3D convolution.}
+\end{figure}
+\textbf{Observed result.} The loaded data used uint8 values in $[0,255]$. The notebook converted them to float32 and scaled them to $[0,1]$, then changed the image tensor to $(N,1,28,28,28)$ and the label tensor to $(N,1)$. All split shape, finite-value, binary-label, and normalized-range checks passed. Adding the channel axis is essential because Conv3d expects batch and channel dimensions.
+
+\section{Task 3 -- Data pipeline and augmentation}
+A custom Dataset stores the small volumes in memory and returns one image-label pair. The training DataLoader shuffles samples; validation and test loaders preserve a fixed order and disable augmentation. Batch size controls how many examples contribute to an optimizer step. Worker count, pinned memory, and prefetching are configured conservatively, with zero workers in a Windows notebook kernel for reliability.
+
+Training augmentation applies independent spatial flips, an in-plane right-angle rotation, small intensity scaling and offset, and low-amplitude Gaussian noise. Values are clipped back to $[0,1]$. These transformations are applied only in the training Dataset. They change the view or intensity slightly without changing the target. The notebook displays an original/augmented slice comparison after loading data.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=0.45cm]
+\node[smallcard] (src) {Training\\volume};
+\node[smallcard,right=of src] (flip) {Random spatial\\flip};
+\node[smallcard,right=of flip] (rot) {90-degree\\rotation};
+\node[smallcard,right=of rot] (int) {Small intensity\\shift / noise};
+\node[accent,right=of int] (out) {Augmented\\training sample};
+\draw[arrow] (src)--(flip);\draw[arrow] (flip)--(rot);\draw[arrow] (rot)--(int);\draw[arrow] (int)--(out);
+\node[below=0.48cm of rot,draw=coral,fill=coral!9,rounded corners,inner sep=6pt,font=\small]
+(validation) {Validation and test: deterministic preprocessing only; no random augmentation};
+\end{tikzpicture}
+\schematiccaption{Training-only augmentation and the untouched evaluation path.}
+\end{figure}
+\textbf{Interpretation.} Shuffling reduces dependence on the stored order, batching makes 3D training tractable, and augmentation exposes the network to small plausible variations. Validation and test remain deterministic so measured performance is comparable.
+
+\section{Task 4 -- Custom 3D CNN}
+The non-residual baseline stacks Conv3d, BatchNorm3d, ReLU, MaxPool3d, and Dropout3d blocks. Adaptive average pooling collapses the final spatial grid to a fixed feature vector, after which fully connected layers produce one logit. The sigmoid of that logit is the malignant probability. During training, the implementation uses logits with BCEWithLogitsLoss for numerical stability; inference applies sigmoid.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=0.38cm]
+\node[smallcard] (i) {Input\\$1\times28^3$};
+\node[smallcard,right=of i] (c1) {Conv3d\\16 + BN + ReLU};
+\node[smallcard,right=of c1] (p1) {Pool\\$14^3$};
+\node[smallcard,right=of p1] (c2) {Conv3d\\32 + BN + ReLU};
+\node[smallcard,right=of c2] (p2) {Pool\\$7^3$};
+\node[smallcard,right=of p2] (c3) {Conv3d\\64 + BN + ReLU};
+\node[smallcard,right=of c3] (g) {Adaptive\\pool};
+\node[accent,right=of g] (o) {Linear\\sigmoid};
+\draw[arrow] (i)--(c1);\draw[arrow] (c1)--(p1);\draw[arrow] (p1)--(c2);\draw[arrow] (c2)--(p2);\draw[arrow] (p2)--(c3);\draw[arrow] (c3)--(g);\draw[arrow] (g)--(o);
+\end{tikzpicture}
+\schematiccaption{Baseline CNN feature path. Convolutions preserve spatial size here; each shown max-pooling stage halves it.}
+\end{figure}
+The baseline demonstrates the required 3D operations. The final residual CNN adds a stem and residual blocks; the next task explains the shortcut operation. The notebook reports parameter totals and hooks major layers to print observed tensor shapes using a dummy input. Those printed shapes are structural checks, not performance results.
+
+\section{Task 5 -- Residual learning}
+A residual block learns a transformation $F(x)$ and adds the input path: $y=\operatorname{ReLU}(F(x)+S(x))$. If channels and spatial sizes already match, $S$ is the identity. If they differ, a $1\times1\times1$ projection with the block stride and normalization maps the shortcut to the main path's shape. This addition allows information and gradients to pass along a shorter route while the convolutional path learns a refinement.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=0.58cm]
+\node[card] (in) {Input tensor $x$};
+\node[card,right=1.1cm of in,yshift=0.9cm] (c1) {Conv3d + BN + ReLU};
+\node[card,right=of c1] (c2) {Conv3d + BN};
+\node[card,right=1.1cm of in,yshift=-0.85cm] (proj) {Identity or $1^3$ projection};
+\node[accent,right=1.1cm of c2,yshift=-0.1cm] (add) {Element-wise add\\then ReLU};
+\node[card,right=of add] (out) {Output tensor};
+\draw[arrow] (in.east) -- (c1.west);
+\draw[arrow] (c1)--(c2);
+\draw[arrow] (c2.east) -- (add.north west);
+\draw[residual] (in.east) -- ++(0.35,0) |- (proj.west);
+\draw[residual] (proj.east) -- ++(0.35,0) |- (add.south west);
+\draw[arrow] (add)--(out);
+\end{tikzpicture}
+\schematiccaption{Residual block. Projection is used when shape matching is required.}
+\end{figure}
+In the final model, the stem creates 16 channels, a pooling layer reduces the grid, and two residual blocks increase channels from 16 to 32 and 32 to 64 while downsampling. The forward method calls both blocks, so residual learning is part of the actual prediction path.
+
+\section{Task 6 -- Training and required experiments}
+Both experiments use the same residual architecture, optimizer family, learning rate, seed, epoch limit, scheduler, early-stopping rule, official splits, and training augmentations. Experiment 1 uses unweighted BCEWithLogitsLoss. Experiment 2 uses the positive weight $N_0/N_1$ calculated from training labels only. A checkpoint is saved when validation loss improves for that run's objective. Early stopping prevents continuing after the monitored loss stalls.
+
+Training history records training loss and accuracy, validation loss and accuracy, validation ROC-AUC and PR-AUC, and the learning rate. Since weighted and unweighted loss functions have different scales and objectives, validation loss is useful for checkpointing within a run but is not a fair tie-breaker between runs. Cross-run selection uses shared validation metrics.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=0.55cm]
+\node[accent] (a) {Experiment 1\\unweighted BCE};
+\node[accent,below=0.55cm of a] (b) {Experiment 2\\training-derived pos\_weight};
+\node[card,right=1.0cm of a,yshift=-0.42cm] (m) {Same residual CNN\\same training protocol};
+\node[card,right=of m] (val) {Validation monitoring\\checkpoint + early stop};
+\node[card,right=of val] (hist) {Loss, accuracy,\\ROC-AUC, PR-AUC, LR};
+\draw[arrow] (a)--(m);\draw[arrow] (b)--(m);\draw[arrow] (m)--(val);\draw[arrow] (val)--(hist);
+\end{tikzpicture}
+\schematiccaption{Controlled two-run experiment plan. The actual learning curves are created from recorded epochs when training completes.}
+\end{figure}
+\textbf{Observed result.} Both runs completed with early stopping: the unweighted baseline stopped at epoch 28 and the class-weighted run at epoch 15. Their best monitored validation losses were 0.3559 at epoch 21 and 0.7297 at epoch 8, respectively. The training-only positive weight was 2.9254 (863 benign / 295 malignant). The shared validation metrics favored the baseline, so it was selected.
+
+\begin{center}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Experiment} & \textbf{Val ROC-AUC} & \textbf{Val PR-AUC} & \textbf{Val balanced accuracy} & \textbf{Stopped at epoch}\\
+\midrule
+Unweighted baseline & 0.8779 & 0.7838 & 0.7967 & 28\\
+Training-class-weighted & 0.8351 & 0.7547 & 0.7549 & 15\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=9cm,y=0.72cm]
+\foreach \x in {0,0.2,0.4,0.6,0.8,1.0} {
+  \draw[gray!35] (\x,0.35)--(\x,3.65);
+  \node[font=\scriptsize,below] at (\x,0.22){\x};
+}
+\node[font=\small\bfseries,anchor=east] at (-0.04,3.1){ROC-AUC};
+\node[font=\small\bfseries,anchor=east] at (-0.04,2.1){PR-AUC};
+\node[font=\small\bfseries,anchor=east] at (-0.04,1.1){Balanced accuracy};
+\fill[teal] (0,3.2) rectangle (0.8779,3.42);
+\fill[coral] (0,2.9) rectangle (0.8351,3.12);
+\fill[teal] (0,2.2) rectangle (0.7838,2.42);
+\fill[coral] (0,1.9) rectangle (0.7547,2.12);
+\fill[teal] (0,1.2) rectangle (0.7967,1.42);
+\fill[coral] (0,0.9) rectangle (0.7549,1.12);
+\node[font=\scriptsize,anchor=west] at (0.89,3.31){0.8779};
+\node[font=\scriptsize,anchor=west] at (0.85,3.01){0.8351};
+\node[font=\scriptsize,anchor=west] at (0.80,2.31){0.7838};
+\node[font=\scriptsize,anchor=west] at (0.77,2.01){0.7547};
+\node[font=\scriptsize,anchor=west] at (0.81,1.31){0.7967};
+\node[font=\scriptsize,anchor=west] at (0.77,1.01){0.7549};
+\fill[teal] (0,3.85) rectangle (0.12,4.02);\node[font=\scriptsize,anchor=west] at (0.14,3.94){Baseline};
+\fill[coral] (0.42,3.85) rectangle (0.54,4.02);\node[font=\scriptsize,anchor=west] at (0.56,3.94){Class weighted};
+\node[font=\scriptsize] at (0.5,-0.22){Validation metric};
+\end{tikzpicture}
+\schematiccaption{Measured validation comparison. Each bar shows one observed metric; the baseline was chosen using shared validation metrics.}
+\end{figure}
+
+\section{Task 7 -- Model evaluation}
+The selected model's continuous probabilities are evaluated on validation data first and on the untouched test set only after model and threshold decisions are fixed. Malignant class 1 is positive. The final table includes eight metrics: accuracy, precision, recall/sensitivity, specificity, F1, balanced accuracy, ROC-AUC, and PR-AUC. ROC-AUC and PR-AUC use probability scores; threshold-dependent metrics use the selected threshold.
+
+\begin{center}
+\small
+\begin{tabular}{p{1.9cm}p{3.0cm}p{5.2cm}p{1.35cm}}
+\toprule
+\textbf{Metric} & \textbf{Definition} & \textbf{Interpretation} & \textbf{Test result} \\
+\midrule
+Accuracy & $(TP+TN)/N$ & Overall fraction correct; can hide minority errors. & 0.8484\\
+Precision & $TP/(TP+FP)$ & Fraction of malignant predictions that are malignant. & 0.5955\\
+Sensitivity & $TP/(TP+FN)$ & Fraction of malignant cases detected. & 0.8281\\
+Specificity & $TN/(TN+FP)$ & Fraction of benign cases correctly rejected. & 0.8537\\
+F1 & Harmonic mean of precision and sensitivity & Balances positive-class precision and recall. & 0.6928\\
+Balanced accuracy & $(\mathrm{sensitivity}+\mathrm{specificity})/2$ & Gives equal weight to both classes. & 0.8409\\
+ROC-AUC & Area under TPR versus FPR & Ranking quality over score thresholds. & 0.9203\\
+PR-AUC & Area under precision versus recall & Positive-class retrieval; prevalence-sensitive. & 0.7555\\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=0.92]
+\draw[thick,navy] (0,0) rectangle (3.6,2.4);
+\draw[navy] (1.8,0)--(1.8,2.4);\draw[navy] (0,1.2)--(3.6,1.2);
+\fill[teal!16] (0,1.2) rectangle (1.8,2.4);\fill[coral!16] (1.8,1.2) rectangle (3.6,2.4);
+\fill[gold!22] (0,0) rectangle (1.8,1.2);\fill[teal!28] (1.8,0) rectangle (3.6,1.2);
+\node[font=\small\bfseries] at (0.9,2.0){TN};\node[font=\large] at (0.9,1.55){210};
+\node[font=\small\bfseries] at (2.7,2.0){FP};\node[font=\large] at (2.7,1.55){36};
+\node[font=\small\bfseries] at (0.9,0.8){FN};\node[font=\large] at (0.9,0.35){11};
+\node[font=\small\bfseries] at (2.7,0.8){TP};\node[font=\large] at (2.7,0.35){53};
+\node[font=\scriptsize] at (1.8,-0.32){Predicted class};
+\node[font=\scriptsize,rotate=90] at (-0.43,1.2){Actual class};
+\node[align=left,font=\small] at (6.5,1.7){Test ROC-AUC: 0.9203\\Test PR-AUC: 0.7555\\Selected threshold: 0.315};
+\end{tikzpicture}
+\schematiccaption{Observed confusion counts on all 310 independent test cases. ROC-AUC and PR-AUC use continuous test scores.}
+\end{figure}
+\textbf{Interpretation.} At the selected operating point, 53 of 64 malignant volumes were detected and 210 of 246 benign volumes were correctly rejected. The 11 false negatives and 36 false positives show why sensitivity, specificity, and class prevalence should be read together. These benchmark results are not a clinical performance claim.
+
+\section{Task 8 -- Threshold optimization}
+The sigmoid output is a score in $[0,1]$. A threshold of 0.5 is a default, not a guaranteed best operating point. The notebook scanned 181 candidate thresholds from 0.05 to 0.95 on validation scores and selected 0.315 by maximum balanced accuracy (0.8240). The 0.5 rule had validation balanced accuracy 0.7967, sensitivity 0.6667, and specificity 0.9268; at 0.315 these were 0.8240, 0.7619, and 0.8862. Ties are resolved by choosing the threshold closest to 0.5. The selected threshold was saved and reused for test evaluation.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\draw[thick,navy] (0,0)--(12,0);
+\foreach \x/\lab in {0/.05,3/.275,6/.50,9/.725,12/.95} {
+ \draw[navy] (\x,0.08)--(\x,-0.08);
+ \node[below,font=\small] at (\x,-0.12){\lab};
+}
+\draw[teal,very thick] (0,0.55)--(12,0.55);
+\foreach \x in {0.25,0.5,...,11.75} {\fill[teal] (\x,0.55) circle (1.2pt);}
+\draw[coral,very thick,dashed] (6,0.28)--(6,1.0);
+\node[above,font=\small,align=center] at (6,1.0){default 0.5};
+\draw[gold!80!black,very thick] (3.53,0.28)--(3.53,1.0);
+\node[above,font=\small,align=center] at (3.53,1.0){selected $t^*=0.315$\\validation};
+\node[font=\small] at (6,-0.75){candidate thresholds};
+\end{tikzpicture}
+\schematiccaption{Validation-only threshold scan. The marker shows the measured threshold selected on validation data, before independent test evaluation.}
+\end{figure}
+Lower thresholds usually classify more cases as malignant, tending to increase sensitivity while reducing specificity. Raising the threshold often has the opposite effect; precision also depends on class prevalence. In the run, moving from 0.5 to 0.315 raised validation sensitivity from 0.6667 to 0.7619 while specificity moved from 0.9268 to 0.8862.
+
+\section{Task 9 -- Error analysis and feature visualization}
+After test predictions are made with the fixed threshold, false positives are test cases with true label 0 and predicted label 1; false negatives have true label 1 and predicted label 0. The notebook reports their indices, score, actual and predicted labels, and orthogonal slice views. A forward hook captures the first convolutional feature tensor so selected channel maps can be displayed.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=0.55cm]
+\node[card] (scores) {Test scores +\\fixed threshold};
+\node[accent,above right=0.45cm and 0.8cm of scores] (fp) {False positive\\actual 0, predicted 1};
+\node[accent,below right=0.45cm and 0.8cm of scores] (fn) {False negative\\actual 1, predicted 0};
+\node[card,right=1.0cm of fp] (slice1) {Inspect axial,\\coronal, sagittal};
+\node[card,right=1.0cm of fn] (slice2) {Inspect axial,\\coronal, sagittal};
+\node[card,right=2.3cm of scores] (feat) {Forward hook\\early feature maps};
+\draw[arrow] (scores)--(fp);\draw[arrow] (scores)--(fn);
+\draw[arrow] (fp)--(slice1);\draw[arrow] (fn)--(slice2);
+\draw[arrow] (scores)--(feat);
+\end{tikzpicture}
+\schematiccaption{Error review and feature extraction. Sample identities and feature maps come from an actual trained model run.}
+\end{figure}
+Feature maps are the learned responses of channels in an intermediate layer; they are not direct explanations of a diagnosis. Small 28-voxel volumes provide limited spatial detail, and benign and malignant examples can look similar. Limited training data, label noise, class imbalance, and scanner or reconstruction differences may contribute to errors. This educational model should not be used as a clinical diagnostic system.
+
+\statusnote{The executed test run produced 36 false positives and 11 false negatives. The notebook also generated indexed error examples, orthogonal slice views, and early-layer feature maps; these belong to the small benchmark run and are not diagnostic explanations.}
+
+\section{Task 10 -- Saving and reusability}
+The final selected state dictionary is saved separately from the unweighted baseline. JSON files preserve the architecture parameters, preprocessing scale and tensor layout, selected threshold and criterion, dataset version, random seed, software versions, and experiment settings. The inference helper validates a new $28^3$ input, applies the saved intensity rule, restores the channel and batch axes, and returns malignant probability and predicted class.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=0.48cm]
+\node[accent] (train) {Selected validation\\run + threshold};
+\node[card,right=of train] (weights) {best\_model.pth\\state dictionary};
+\node[card,below=0.5cm of weights] (cfg) {model / preprocessing /\\threshold JSON};
+\node[card,right=1.1cm of weights,yshift=-0.35cm] (load) {Rebuild model\\load settings + weights};
+\node[card,right=of load] (infer) {New volume\\probability + label};
+\node[accent,below=0.55cm of infer] (check) {Compare pre/post reload\\assert allclose};
+\draw[arrow] (train)--(weights);\draw[arrow] (train)|-(cfg);
+\draw[arrow] (weights)--(load);\draw[arrow] (cfg)-|(load);
+\draw[arrow] (load)--(infer);\draw[arrow] (infer)--(check);
+\end{tikzpicture}
+\schematiccaption{Artifact and inference flow. The consistency check compares predictions before and after reload within a numerical tolerance.}
+\end{figure}
+The final cell predicted the same test volume before and after reloading. Both probabilities were 0.5578946, and the maximum absolute difference was 0.0; the consistency assertion passed. The model weights and threshold are only meaningful when used with their recorded architecture and preprocessing configuration.
+
+\section*{Run checklist before submission}
+\begin{enumerate}[leftmargin=1.5em,itemsep=4pt]
+\item Completed in Google Colab on CPU: all 33 code cells finished without cell errors.
+\item Verified the official split sizes, binary labels, finite intensities, duplicate checks, and zero overlap across splits.
+\item Trained both experiments, selected the baseline and threshold 0.315 using validation data, then evaluated on the independent test split.
+\item Generated dataset, augmentation, training-history, threshold, evaluation, error, and feature-map figures in the Colab run.
+\item Saved model weights, configuration JSON, metrics, histories, and figures in the Colab runtime; reloading preserved the prediction exactly (maximum absolute difference 0.0).
+\item For submission, include the executed notebook and exported result artifacts if required by the course; do not interpret this benchmark as a clinical diagnostic system.
+\end{enumerate}
+
+\section*{References}
+\begin{enumerate}[leftmargin=1.5em,itemsep=4pt]
+\item Assignment 3 specification, \textit{3D Medical Image Classification using a 3D CNN}, supplied course PDF.
+\item MedMNIST project and dataset documentation: \url{https://medmnist.com/}.
+\item MedMNIST source repository: \url{https://github.com/MedMNIST/MedMNIST}.
+\item PyTorch documentation: \url{https://pytorch.org/docs/}.
+\end{enumerate}
+\end{document}
