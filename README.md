@@ -3,6 +3,8 @@
 ## Project files
 
 - Assignment_3.ipynb contains the complete notebook.
+- Assignment_3_solution.ipynb contains the task-focused solution notebook.
+- Assignment_3_Report.pdf is the explanatory report; Assignment_3_Report.html is its editable source.
 - models/ receives baseline, best, and experiment checkpoint weights.
 - config/ receives model, preprocessing, threshold, and experiment metadata JSON files.
 - results/figures/ receives exploration, architecture, history, threshold, evaluation, error, and feature-map figures.
