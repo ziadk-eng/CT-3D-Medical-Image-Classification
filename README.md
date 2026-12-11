@@ -6,7 +6,7 @@ This project trains and evaluates a 3D convolutional neural network to classify 
 
 - `Assignment_3.ipynb` is the complete notebook workflow.
 - `Assignment_3_Report.pdf` is the report with task explanations, diagrams, and observed run results.
-- `Assignment_3_Report_Project/main.tex` is the editable LaTeX source used to build the report.
+- `main.tex` is the editable LaTeX source used to build the report.
 - `Assignment_3_solution.ipynb` contains the task-focused solution notebook, where included.
 - `Assignment_3_Report.html` is an earlier editable report export, where included.
 
